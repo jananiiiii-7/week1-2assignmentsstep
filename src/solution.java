@@ -1,110 +1,119 @@
-import java.util.concurrent.*;
-import java.util.concurrent.atomic.AtomicInteger;
+import java.util.*;
 
-public class DistributedRateLimiter {
+public class AutocompleteSystem {
 
-    // Token Bucket class
-    static class TokenBucket {
-        private final int maxTokens;
-        private final double refillRatePerMillis;
+    // Global frequency store
+    private final Map<String, Integer> queryFrequency;
 
-        private double currentTokens;
-        private long lastRefillTime;
+    // Trie root
+    private final TrieNode root;
 
-        public TokenBucket(int maxTokens, int refillPerHour) {
-            this.maxTokens = maxTokens;
-            this.currentTokens = maxTokens;
-            this.refillRatePerMillis =
-                    (double) refillPerHour / (60 * 60 * 1000);
-            this.lastRefillTime = System.currentTimeMillis();
-        }
+    // Top K suggestions
+    private static final int TOP_K = 10;
 
-        public synchronized boolean allowRequest() {
-
-            refill();
-
-            if (currentTokens >= 1) {
-                currentTokens--;
-                return true;
-            }
-
-            return false;
-        }
-
-        private void refill() {
-
-            long now = System.currentTimeMillis();
-            long elapsed = now - lastRefillTime;
-
-            double tokensToAdd = elapsed * refillRatePerMillis;
-
-            if (tokensToAdd > 0) {
-                currentTokens = Math.min(maxTokens,
-                        currentTokens + tokensToAdd);
-                lastRefillTime = now;
-            }
-        }
-
-        public synchronized int getRemainingTokens() {
-            refill();
-            return (int) currentTokens;
-        }
+    public AutocompleteSystem() {
+        queryFrequency = new HashMap<>();
+        root = new TrieNode();
     }
 
-    private final ConcurrentHashMap<String, TokenBucket> clientBuckets;
-    private final int limitPerHour = 1000;
-
-    public DistributedRateLimiter() {
-        clientBuckets = new ConcurrentHashMap<>();
+    // Trie Node
+    static class TrieNode {
+        Map<Character, TrieNode> children = new HashMap<>();
+        boolean isEnd;
+        // Store top queries for this prefix
+        PriorityQueue<String> topQueries =
+                new PriorityQueue<>(
+                        (a, b) -> 0 // placeholder comparator
+                );
     }
 
-    public String checkRateLimit(String clientId) {
+    // Insert query into system
+    public void insert(String query, int frequency) {
 
-        TokenBucket bucket =
-                clientBuckets.computeIfAbsent(
-                        clientId,
-                        id -> new TokenBucket(limitPerHour, limitPerHour)
+        queryFrequency.put(query,
+                queryFrequency.getOrDefault(query, 0) + frequency);
+
+        TrieNode node = root;
+
+        for (char c : query.toCharArray()) {
+
+            node.children.putIfAbsent(c, new TrieNode());
+            node = node.children.get(c);
+
+            updateTopQueries(node, query);
+        }
+
+        node.isEnd = true;
+    }
+
+    private void updateTopQueries(TrieNode node, String query) {
+
+        PriorityQueue<String> heap =
+                new PriorityQueue<>(
+                        (a, b) ->
+                                queryFrequency.get(a)
+                                        - queryFrequency.get(b)
                 );
 
-        boolean allowed = bucket.allowRequest();
+        heap.addAll(node.topQueries);
+        heap.add(query);
 
-        if (allowed) {
-            return "Allowed (" +
-                    bucket.getRemainingTokens() +
-                    " requests remaining)";
-        } else {
-            return "Denied (0 requests remaining, retry later)";
-        }
-    }
-
-    public String getRateLimitStatus(String clientId) {
-
-        TokenBucket bucket = clientBuckets.get(clientId);
-
-        if (bucket == null) {
-            return "No usage yet.";
+        if (heap.size() > TOP_K) {
+            heap.poll(); // remove lowest frequency
         }
 
-        int remaining = bucket.getRemainingTokens();
-
-        return "{used: " + (limitPerHour - remaining) +
-                ", limit: " + limitPerHour + "}";
+        node.topQueries = heap;
     }
 
-    // Test
+    // Search suggestions by prefix
+    public List<String> search(String prefix) {
+
+        TrieNode node = root;
+
+        for (char c : prefix.toCharArray()) {
+
+            if (!node.children.containsKey(c)) {
+                return Collections.emptyList();
+            }
+
+            node = node.children.get(c);
+        }
+
+        List<String> result =
+                new ArrayList<>(node.topQueries);
+
+        result.sort((a, b) ->
+                queryFrequency.get(b)
+                        - queryFrequency.get(a));
+
+        return result;
+    }
+
+    // Update frequency dynamically
+    public void updateFrequency(String query) {
+        insert(query, 1);
+    }
+
+    // Demo
     public static void main(String[] args) {
 
-        DistributedRateLimiter limiter =
-                new DistributedRateLimiter();
+        AutocompleteSystem system =
+                new AutocompleteSystem();
 
-        for (int i = 0; i < 1005; i++) {
-            System.out.println(
-                    limiter.checkRateLimit("abc123")
-            );
-        }
+        system.insert("java tutorial", 1234567);
+        system.insert("javascript", 987654);
+        system.insert("java download", 456789);
 
         System.out.println(
-                limiter.getRateLimitStatus("abc123")
+                system.search("jav")
+        );
+
+        system.updateFrequency("java 21 features");
+        system.updateFrequency("java 21 features");
+        system.updateFrequency("java 21 features");
+
+        System.out.println(
+                system.search("java 21")
         );
     }
 }
