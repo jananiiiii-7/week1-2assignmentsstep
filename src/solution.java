@@ -1,127 +1,110 @@
-import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicInteger;
 
-public class RealTimeAnalyticsDashboard {
+public class DistributedRateLimiter {
 
-    // pageUrl -> total visits
-    private ConcurrentHashMap<String, AtomicInteger> pageViews;
+    // Token Bucket class
+    static class TokenBucket {
+        private final int maxTokens;
+        private final double refillRatePerMillis;
 
-    // pageUrl -> unique users
-    private ConcurrentHashMap<String, Set<String>> uniqueVisitors;
+        private double currentTokens;
+        private long lastRefillTime;
 
-    // traffic source -> count
-    private ConcurrentHashMap<String, AtomicInteger> trafficSourceCount;
+        public TokenBucket(int maxTokens, int refillPerHour) {
+            this.maxTokens = maxTokens;
+            this.currentTokens = maxTokens;
+            this.refillRatePerMillis =
+                    (double) refillPerHour / (60 * 60 * 1000);
+            this.lastRefillTime = System.currentTimeMillis();
+        }
 
-    public RealTimeAnalyticsDashboard() {
-        pageViews = new ConcurrentHashMap<>();
-        uniqueVisitors = new ConcurrentHashMap<>();
-        trafficSourceCount = new ConcurrentHashMap<>();
-        startDashboardUpdater();
-    }
+        public synchronized boolean allowRequest() {
 
-    // Process incoming event
-    public void processEvent(String url, String userId, String source) {
+            refill();
 
-        // Update page views
-        pageViews
-                .computeIfAbsent(url, k -> new AtomicInteger(0))
-                .incrementAndGet();
+            if (currentTokens >= 1) {
+                currentTokens--;
+                return true;
+            }
 
-        // Update unique visitors
-        uniqueVisitors
-                .computeIfAbsent(url, k -> ConcurrentHashMap.newKeySet())
-                .add(userId);
+            return false;
+        }
 
-        // Update traffic source
-        trafficSourceCount
-                .computeIfAbsent(source, k -> new AtomicInteger(0))
-                .incrementAndGet();
-    }
+        private void refill() {
 
-    // Get Top 10 pages
-    private List<Map.Entry<String, AtomicInteger>> getTopPages() {
+            long now = System.currentTimeMillis();
+            long elapsed = now - lastRefillTime;
 
-        PriorityQueue<Map.Entry<String, AtomicInteger>> minHeap =
-                new PriorityQueue<>(Comparator.comparingInt(e -> e.getValue().get()));
+            double tokensToAdd = elapsed * refillRatePerMillis;
 
-        for (Map.Entry<String, AtomicInteger> entry : pageViews.entrySet()) {
-            minHeap.offer(entry);
-            if (minHeap.size() > 10) {
-                minHeap.poll();
+            if (tokensToAdd > 0) {
+                currentTokens = Math.min(maxTokens,
+                        currentTokens + tokensToAdd);
+                lastRefillTime = now;
             }
         }
 
-        List<Map.Entry<String, AtomicInteger>> result =
-                new ArrayList<>(minHeap);
-
-        result.sort((a, b) ->
-                b.getValue().get() - a.getValue().get());
-
-        return result;
+        public synchronized int getRemainingTokens() {
+            refill();
+            return (int) currentTokens;
+        }
     }
 
-    // Display dashboard
-    public void displayDashboard() {
+    private final ConcurrentHashMap<String, TokenBucket> clientBuckets;
+    private final int limitPerHour = 1000;
 
-        System.out.println("\n===== REAL-TIME DASHBOARD =====");
-
-        System.out.println("Top Pages:");
-
-        int rank = 1;
-        for (Map.Entry<String, AtomicInteger> entry : getTopPages()) {
-            String url = entry.getKey();
-            int totalViews = entry.getValue().get();
-            int uniqueCount = uniqueVisitors.get(url).size();
-
-            System.out.println(rank++ + ". " + url +
-                    " - " + totalViews + " views (" +
-                    uniqueCount + " unique)");
-        }
-
-        System.out.println("\nTraffic Sources:");
-        for (Map.Entry<String, AtomicInteger> entry :
-                trafficSourceCount.entrySet()) {
-            System.out.println(entry.getKey() + " - "
-                    + entry.getValue().get());
-        }
-
-        System.out.println("================================");
+    public DistributedRateLimiter() {
+        clientBuckets = new ConcurrentHashMap<>();
     }
 
-    // Update dashboard every 5 seconds
-    private void startDashboardUpdater() {
+    public String checkRateLimit(String clientId) {
 
-        ScheduledExecutorService scheduler =
-                Executors.newSingleThreadScheduledExecutor();
+        TokenBucket bucket =
+                clientBuckets.computeIfAbsent(
+                        clientId,
+                        id -> new TokenBucket(limitPerHour, limitPerHour)
+                );
 
-        scheduler.scheduleAtFixedRate(() -> {
-            displayDashboard();
-        }, 5, 5, TimeUnit.SECONDS);
+        boolean allowed = bucket.allowRequest();
+
+        if (allowed) {
+            return "Allowed (" +
+                    bucket.getRemainingTokens() +
+                    " requests remaining)";
+        } else {
+            return "Denied (0 requests remaining, retry later)";
+        }
+    }
+
+    public String getRateLimitStatus(String clientId) {
+
+        TokenBucket bucket = clientBuckets.get(clientId);
+
+        if (bucket == null) {
+            return "No usage yet.";
+        }
+
+        int remaining = bucket.getRemainingTokens();
+
+        return "{used: " + (limitPerHour - remaining) +
+                ", limit: " + limitPerHour + "}";
     }
 
     // Test
-    public static void main(String[] args) throws InterruptedException {
+    public static void main(String[] args) {
 
-        RealTimeAnalyticsDashboard dashboard =
-                new RealTimeAnalyticsDashboard();
+        DistributedRateLimiter limiter =
+                new DistributedRateLimiter();
 
-        // Simulate incoming traffic
-        for (int i = 0; i < 1000; i++) {
-            dashboard.processEvent(
-                    "/article/breaking-news",
-                    "user_" + i,
-                    "google"
-            );
-
-            dashboard.processEvent(
-                    "/sports/championship",
-                    "user_" + (i + 1000),
-                    "facebook"
+        for (int i = 0; i < 1005; i++) {
+            System.out.println(
+                    limiter.checkRateLimit("abc123")
             );
         }
 
-        // Keep program running
-        Thread.sleep(20000);
+        System.out.println(
+                limiter.getRateLimitStatus("abc123")
+        );
     }
 }
