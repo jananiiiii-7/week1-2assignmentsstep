@@ -1,119 +1,158 @@
 import java.util.*;
 
-public class AutocompleteSystem {
+public class ParkingLotSystem {
 
-    // Global frequency store
-    private final Map<String, Integer> queryFrequency;
+    private static final int SIZE = 500;
+    private static final double HOURLY_RATE = 5.0;
 
-    // Trie root
-    private final TrieNode root;
+    private final ParkingSpot[] table;
+    private int occupiedCount = 0;
+    private int totalProbes = 0;
+    private int totalParks = 0;
 
-    // Top K suggestions
-    private static final int TOP_K = 10;
+    static class ParkingSpot {
+        String licensePlate;
+        long entryTime;
+        SpotStatus status;
 
-    public AutocompleteSystem() {
-        queryFrequency = new HashMap<>();
-        root = new TrieNode();
+        ParkingSpot() {
+            this.status = SpotStatus.EMPTY;
+        }
     }
 
-    // Trie Node
-    static class TrieNode {
-        Map<Character, TrieNode> children = new HashMap<>();
-        boolean isEnd;
-        // Store top queries for this prefix
-        PriorityQueue<String> topQueries =
-                new PriorityQueue<>(
-                        (a, b) -> 0 // placeholder comparator
-                );
+    enum SpotStatus {
+        EMPTY,
+        OCCUPIED,
+        DELETED
     }
 
-    // Insert query into system
-    public void insert(String query, int frequency) {
+    public ParkingLotSystem() {
+        table = new ParkingSpot[SIZE];
+        for (int i = 0; i < SIZE; i++) {
+            table[i] = new ParkingSpot();
+        }
+    }
 
-        queryFrequency.put(query,
-                queryFrequency.getOrDefault(query, 0) + frequency);
+    // Custom hash function
+    private int hash(String licensePlate) {
+        return Math.abs(licensePlate.hashCode()) % SIZE;
+    }
 
-        TrieNode node = root;
+    // Park vehicle
+    public String parkVehicle(String licensePlate) {
 
-        for (char c : query.toCharArray()) {
-
-            node.children.putIfAbsent(c, new TrieNode());
-            node = node.children.get(c);
-
-            updateTopQueries(node, query);
+        if ((double) occupiedCount / SIZE >= 0.7) {
+            return "Parking Full or Load Factor High!";
         }
 
-        node.isEnd = true;
-    }
+        int index = hash(licensePlate);
+        int probes = 0;
 
-    private void updateTopQueries(TrieNode node, String query) {
-
-        PriorityQueue<String> heap =
-                new PriorityQueue<>(
-                        (a, b) ->
-                                queryFrequency.get(a)
-                                        - queryFrequency.get(b)
-                );
-
-        heap.addAll(node.topQueries);
-        heap.add(query);
-
-        if (heap.size() > TOP_K) {
-            heap.poll(); // remove lowest frequency
+        while (table[index].status == SpotStatus.OCCUPIED) {
+            index = (index + 1) % SIZE;
+            probes++;
         }
 
-        node.topQueries = heap;
+        table[index].licensePlate = licensePlate;
+        table[index].entryTime = System.currentTimeMillis();
+        table[index].status = SpotStatus.OCCUPIED;
+
+        occupiedCount++;
+        totalProbes += probes;
+        totalParks++;
+
+        return "Assigned spot #" + index + " (" + probes + " probes)";
     }
 
-    // Search suggestions by prefix
-    public List<String> search(String prefix) {
+    // Exit vehicle
+    public String exitVehicle(String licensePlate) {
 
-        TrieNode node = root;
+        int index = hash(licensePlate);
+        int probes = 0;
 
-        for (char c : prefix.toCharArray()) {
+        while (table[index].status != SpotStatus.EMPTY && probes < SIZE) {
 
-            if (!node.children.containsKey(c)) {
-                return Collections.emptyList();
+            if (table[index].status == SpotStatus.OCCUPIED &&
+                    table[index].licensePlate.equals(licensePlate)) {
+
+                long durationMillis =
+                        System.currentTimeMillis() - table[index].entryTime;
+
+                double hours = durationMillis / (1000.0 * 60 * 60);
+                double fee = hours * HOURLY_RATE;
+
+                table[index].status = SpotStatus.DELETED;
+                occupiedCount--;
+
+                return "Spot #" + index +
+                        " freed, Duration: " +
+                        String.format("%.2f", hours) +
+                        "h, Fee: $" +
+                        String.format("%.2f", fee);
             }
 
-            node = node.children.get(c);
+            index = (index + 1) % SIZE;
+            probes++;
         }
 
-        List<String> result =
-                new ArrayList<>(node.topQueries);
-
-        result.sort((a, b) ->
-                queryFrequency.get(b)
-                        - queryFrequency.get(a));
-
-        return result;
+        return "Vehicle not found!";
     }
 
-    // Update frequency dynamically
-    public void updateFrequency(String query) {
-        insert(query, 1);
+    // Find nearest available spot (from entrance = index 0)
+    public int findNearestAvailable() {
+
+        for (int i = 0; i < SIZE; i++) {
+            if (table[i].status != SpotStatus.OCCUPIED) {
+                return i;
+            }
+        }
+
+        return -1;
+    }
+
+    // Statistics
+    public String getStatistics() {
+
+        double occupancy =
+                (occupiedCount * 100.0) / SIZE;
+
+        double avgProbes =
+                totalParks == 0 ? 0 :
+                        (double) totalProbes / totalParks;
+
+        return "Occupancy: " +
+                String.format("%.2f", occupancy) +
+                "%, Avg Probes: " +
+                String.format("%.2f", avgProbes);
     }
 
     // Demo
-    public static void main(String[] args) {
+    public static void main(String[] args)
+            throws InterruptedException {
 
-        AutocompleteSystem system =
-                new AutocompleteSystem();
-
-        system.insert("java tutorial", 1234567);
-        system.insert("javascript", 987654);
-        system.insert("java download", 456789);
+        ParkingLotSystem lot =
+                new ParkingLotSystem();
 
         System.out.println(
-                system.search("jav")
+                lot.parkVehicle("ABC-1234")
         );
 
-        system.updateFrequency("java 21 features");
-        system.updateFrequency("java 21 features");
-        system.updateFrequency("java 21 features");
+        System.out.println(
+                lot.parkVehicle("ABC-1235")
+        );
 
         System.out.println(
-                system.search("java 21")
+                lot.parkVehicle("XYZ-9999")
+        );
+
+        Thread.sleep(2000);
+
+        System.out.println(
+                lot.exitVehicle("ABC-1234")
+        );
+
+        System.out.println(
+                lot.getStatistics()
         );
     }
 }
