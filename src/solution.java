@@ -1,173 +1,143 @@
 import java.util.*;
-import java.util.stream.Collectors;
 
-public class TransactionFraudSystem {
+public class MultiLevelCacheSystem {
 
-    static class Transaction {
-        int id;
-        double amount;
-        String merchant;
-        String account;
-        long timestamp;
+    // ---------- Video Model ----------
+    static class Video {
+        String videoId;
+        String data;
 
-        public Transaction(int id, double amount,
-                           String merchant,
-                           String account,
-                           long timestamp) {
-            this.id = id;
-            this.amount = amount;
-            this.merchant = merchant;
-            this.account = account;
-            this.timestamp = timestamp;
+        public Video(String videoId, String data) {
+            this.videoId = videoId;
+            this.data = data;
         }
     }
 
-    // 1️⃣ Classic Two-Sum
-    public static List<int[]> findTwoSum(List<Transaction> txns, double target) {
+    // ---------- LRU Cache using LinkedHashMap ----------
+    static class LRUCache<K, V> extends LinkedHashMap<K, V> {
+        private final int capacity;
 
-        Map<Double, Transaction> map = new HashMap<>();
-        List<int[]> result = new ArrayList<>();
-
-        for (Transaction t : txns) {
-
-            double complement = target - t.amount;
-
-            if (map.containsKey(complement)) {
-                result.add(new int[]{map.get(complement).id, t.id});
-            }
-
-            map.put(t.amount, t);
+        public LRUCache(int capacity) {
+            super(capacity, 0.75f, true); // access-order
+            this.capacity = capacity;
         }
 
-        return result;
-    }
-
-    // 2️⃣ Two-Sum with Time Window
-    public static List<int[]> findTwoSumWithWindow(
-            List<Transaction> txns,
-            double target,
-            long windowMillis) {
-
-        Map<Double, Transaction> map = new HashMap<>();
-        Queue<Transaction> window = new LinkedList<>();
-        List<int[]> result = new ArrayList<>();
-
-        for (Transaction t : txns) {
-
-            while (!window.isEmpty() &&
-                    t.timestamp - window.peek().timestamp > windowMillis) {
-
-                Transaction old = window.poll();
-                map.remove(old.amount);
-            }
-
-            double complement = target - t.amount;
-
-            if (map.containsKey(complement)) {
-                result.add(new int[]{map.get(complement).id, t.id});
-            }
-
-            map.put(t.amount, t);
-            window.add(t);
-        }
-
-        return result;
-    }
-
-    // 3️⃣ K-Sum
-    public static List<List<Integer>> kSum(
-            List<Transaction> txns,
-            int k,
-            double target) {
-
-        List<List<Integer>> result = new ArrayList<>();
-        txns.sort(Comparator.comparingDouble(t -> t.amount));
-        kSumHelper(txns, 0, k, target,
-                new ArrayList<>(), result);
-        return result;
-    }
-
-    private static void kSumHelper(List<Transaction> txns,
-                                   int start,
-                                   int k,
-                                   double target,
-                                   List<Integer> path,
-                                   List<List<Integer>> result) {
-
-        if (k == 0 && Math.abs(target) < 0.0001) {
-            result.add(new ArrayList<>(path));
-            return;
-        }
-
-        if (k == 0) return;
-
-        for (int i = start; i < txns.size(); i++) {
-
-            path.add(txns.get(i).id);
-
-            kSumHelper(txns,
-                    i + 1,
-                    k - 1,
-                    target - txns.get(i).amount,
-                    path,
-                    result);
-
-            path.remove(path.size() - 1);
+        protected boolean removeEldestEntry(Map.Entry<K, V> eldest) {
+            return size() > capacity;
         }
     }
 
-    // 4️⃣ Duplicate Detection
-    public static Map<String, Set<String>> detectDuplicates(
-            List<Transaction> txns) {
+    // ---------- Cache Levels ----------
+    private final LRUCache<String, Video> L1;
+    private final LRUCache<String, Video> L2;
+    private final Map<String, Video> L3Database;
 
-        Map<String, Set<String>> map = new HashMap<>();
+    // Stats
+    private int l1Hits = 0, l2Hits = 0, l3Hits = 0;
+    private int totalRequests = 0;
 
-        for (Transaction t : txns) {
+    public MultiLevelCacheSystem() {
+        L1 = new LRUCache<>(10000);     // L1: Memory
+        L2 = new LRUCache<>(100000);    // L2: SSD
+        L3Database = new HashMap<>();   // L3: DB
+    }
 
-            String key = t.amount + "|" + t.merchant;
+    // Add video to DB
+    public void addVideoToDatabase(String id, String content) {
+        L3Database.put(id, new Video(id, content));
+    }
 
-            map.putIfAbsent(key, new HashSet<>());
-            map.get(key).add(t.account);
+    // Main Access Method
+    public Video getVideo(String videoId) {
+
+        totalRequests++;
+
+        // ----- L1 -----
+        if (L1.containsKey(videoId)) {
+            l1Hits++;
+            System.out.println("L1 HIT (0.5ms)");
+            return L1.get(videoId);
         }
 
-        return map.entrySet()
-                .stream()
-                .filter(e -> e.getValue().size() > 1)
-                .collect(Collectors.toMap(
-                        Map.Entry::getKey,
-                        Map.Entry::getValue
-                ));
+        System.out.println("L1 MISS (0.5ms)");
+
+        // ----- L2 -----
+        if (L2.containsKey(videoId)) {
+            l2Hits++;
+            System.out.println("L2 HIT (5ms)");
+            Video v = L2.get(videoId);
+
+            // Promote to L1
+            L1.put(videoId, v);
+            System.out.println("Promoted to L1");
+
+            return v;
+        }
+
+        System.out.println("L2 MISS (5ms)");
+
+        // ----- L3 -----
+        if (L3Database.containsKey(videoId)) {
+            l3Hits++;
+            System.out.println("L3 DATABASE HIT (150ms)");
+
+            Video v = L3Database.get(videoId);
+
+            // Add to L2 first
+            L2.put(videoId, v);
+
+            return v;
+        }
+
+        System.out.println("Video not found.");
+        return null;
+    }
+
+    // Invalidate content
+    public void invalidate(String videoId) {
+        L1.remove(videoId);
+        L2.remove(videoId);
+        L3Database.remove(videoId);
+        System.out.println("Invalidated: " + videoId);
+    }
+
+    // Statistics
+    public void getStatistics() {
+
+        double l1Rate = (l1Hits * 100.0) / totalRequests;
+        double l2Rate = (l2Hits * 100.0) / totalRequests;
+        double l3Rate = (l3Hits * 100.0) / totalRequests;
+
+        System.out.println("\nCache Statistics:");
+        System.out.printf("L1 Hit Rate: %.2f%%\n", l1Rate);
+        System.out.printf("L2 Hit Rate: %.2f%%\n", l2Rate);
+        System.out.printf("L3 Hit Rate: %.2f%%\n", l3Rate);
+
+        double overallHitRate =
+                ((l1Hits + l2Hits) * 100.0) / totalRequests;
+
+        System.out.printf("Overall Cache Hit Rate: %.2f%%\n", overallHitRate);
     }
 
     // Demo
     public static void main(String[] args) {
 
-        long now = System.currentTimeMillis();
+        MultiLevelCacheSystem cache =
+                new MultiLevelCacheSystem();
 
-        List<Transaction> transactions = Arrays.asList(
-                new Transaction(1, 500, "Store A", "acc1", now),
-                new Transaction(2, 300, "Store B", "acc2", now + 1000),
-                new Transaction(3, 200, "Store C", "acc3", now + 2000),
-                new Transaction(4, 500, "Store A", "acc4", now + 3000)
-        );
+        // Simulate database
+        cache.addVideoToDatabase("video_123", "Movie Data A");
+        cache.addVideoToDatabase("video_999", "Movie Data B");
 
-        System.out.println("Two-Sum (500):");
-        for (int[] pair : findTwoSum(transactions, 500)) {
-            System.out.println(Arrays.toString(pair));
-        }
+        System.out.println("\nFirst Request:");
+        cache.getVideo("video_123");
 
-        System.out.println("\nTwo-Sum with 1-hour window:");
-        for (int[] pair :
-                findTwoSumWithWindow(transactions,
-                        500,
-                        60 * 60 * 1000)) {
-            System.out.println(Arrays.toString(pair));
-        }
+        System.out.println("\nSecond Request:");
+        cache.getVideo("video_123");
 
-        System.out.println("\nK-Sum (k=3, target=1000):");
-        System.out.println(kSum(transactions, 3, 1000));
+        System.out.println("\nAnother Video:");
+        cache.getVideo("video_999");
 
-        System.out.println("\nDuplicate Detection:");
-        System.out.println(detectDuplicates(transactions));
+        cache.getStatistics();
     }
 }
